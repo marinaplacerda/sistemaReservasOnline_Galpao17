@@ -1,6 +1,6 @@
 import itertools
 from datetime import date
-from typing import Iterable, Optional
+from typing import Iterator, Optional
 
 from erros import NaoEncontrado
 from modelos import Cliente, Espaco, Mapa, MapaEspaco, DataEvento, Reserva, HistoricoReserva, UsuarioAdmin, Notificacao, \
@@ -18,11 +18,11 @@ class Armazem:
         self.historico: list[HistoricoReserva] = [];
         self.usuarios: dict[int, UsuarioAdmin] = {};
         self.notificacoes: list[Notificacao] = [];
-        self._seq: dict[str, Iterable[int]] = {};
+        self._seq: dict[str, Iterator[int]] = {};
 
 
     def proximoId(self, tabela: str) -> int:
-        if tabela is not self._seq:
+        if tabela not in self._seq:
             self._seq[tabela] = itertools.count(1);
         return next(self._seq[tabela]);
 
@@ -51,5 +51,4 @@ class Armazem:
         ];
 
     def capacidadeDoMapa(self, mapaId: int) -> list[MapaEspaco]:
-        return [me for (m, _), me in self.mapa.espacos.items() if m == mapaId];
-    
+        return [me for (m, _), me in self.mapasEspacos.items() if m == mapaId];

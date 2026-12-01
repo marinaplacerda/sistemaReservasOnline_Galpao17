@@ -1,8 +1,6 @@
-import dataclasses
-import datetime
-from dataclasses import field
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from enum import Enum
-from sqlite3 import Time
 from typing import Optional
 
 
@@ -11,8 +9,8 @@ class TipoData(str, Enum):
     grandeEvento = "grandeEvento";
 
 class TipoMapa(str, Enum):
-    padrao = "padrao";
-    especial = "especial";
+    padrao = "padrao";  # disposições fixas do salão (inicialmente 5)
+    especial = "especial";  # mapa montado para uma data específica
 
 class StatusReserva(str, Enum):
     confirmada = "confirmada";
@@ -40,7 +38,7 @@ class TipoNotificacao(str, Enum):
     alteracao = "alteracao";
     cancelamento = "cancelamento";
 
-@dataclasses
+@dataclass
 class Cliente:
     id: int;
     nome: str;
@@ -49,37 +47,38 @@ class Cliente:
     dataAniversario: Optional[str] = None;
     criadoEm: Optional[datetime] = None;
 
-@dataclasses
+@dataclass
 class Espaco:
     id: int;
     nome: str;
     capacidadePadrao: int;
     ativo: bool = True;
 
-@dataclasses
+@dataclass
 class Mapa:
     id: int;
     nome: str;
     tipo: TipoMapa;
     descricao: str = "";
+    principal: bool = False;  # disposição usada quando a data é programada sem escolher uma
 
-@dataclasses
+@dataclass
 class MapaEspaco:
     mapaId: int;
     espacoId: int;
     capacidade: int;
     disponivel: bool = True;
 
-@dataclasses
+@dataclass
 class DataEvento:
     id: int;
-    data: datetime;
+    data: date;
     atracao: str = "";
     tipo: TipoData = TipoData.comum;
     mapaId: Optional[int] = None;
     reservas_abertas: bool = True;
 
-@dataclasses
+@dataclass
 class Reserva:
     id: int;
     codigo: str;
@@ -89,7 +88,7 @@ class Reserva:
     quantidadePessoas: int;
     tipoSolicitacao: str;
     status: StatusReserva;
-    origem: Origem = Origem.Online;
+    origem: Origem = Origem.online;
     comoChegou: str = "";
     observacoes: str = "";
     precisaPCD: bool = False;
@@ -97,7 +96,7 @@ class Reserva:
     criadoEm: Optional[datetime] = None;
     atualizadoEm: Optional[datetime] = None;
 
-@dataclasses
+@dataclass
 class HistoricoReserva:
     id: int;
     reservaId: int;
@@ -107,7 +106,7 @@ class HistoricoReserva:
     campoAlterado: str = "";
     usuarioId: Optional[int] = None;
 
-@dataclasses
+@dataclass
 class UsuarioAdmin:
     id: int;
     nome: str;
@@ -115,7 +114,7 @@ class UsuarioAdmin:
     perfil: Perfil;
     ativo: bool = True;
 
-@dataclasses
+@dataclass
 class Notificacao:
     id: int;
     reservaId: int;
@@ -126,12 +125,12 @@ class Notificacao:
     enviadaEm: datetime;
     situacao: str = "enviada";
 
-@dataclasses
+@dataclass
 class SolicitacaoReserva:
     nome: str;
     telefone: str;
     email: str;
-    data: datetime;
+    data: date;
     quantidadePessoas: int;
     tipoSolicitacao: str;
     espacoId: Optional[int] = None;
@@ -149,31 +148,21 @@ class TipoResultado(str, Enum):
     foraDoPrazo = "foraDoPrazo";
     grandeEvento = "grandeEvento";
 
-@dataclasses
+@dataclass
 class Alternativa:
     espacoId: int;
     nome: str;
     vagas: int;
 
-@dataclasses
+@dataclass
 class ResultadoSolicitacao:
     tipo: TipoResultado;
     mensagem: str = "";
     reserva: Optional[Reserva] = None;
     erros: dict[str, str] = field(default_factory=dict);
     alternativas: list[Alternativa] = field(default_factory=list);
-    horarioLimite: Optional[Time] = None;
+    horarioLimite: Optional[time] = None;
 
     @property
     def gerouRegistro(self) -> bool:
         return self.reserva is not None;
-    
-
-
-
-
-
-
-
-
-

@@ -6,8 +6,8 @@ from types import MappingProxyType;
 from typing import Optional;
 from zoneinfo import ZoneInfo;
 
-from .erros import PermissaoNegada;
-from .modelos import Perfil, SolicitacaoReserva, UsuarioAdmin;
+from erros import PermissaoNegada;
+from modelos import Perfil, SolicitacaoReserva, UsuarioAdmin;
 
 try:
     fuso = ZoneInfo("America/Sao_Paulo");
@@ -21,7 +21,7 @@ def emBrasilia(agora: datetime) -> datetime:
 
 
 
-horarioLimite = MappingProxyType({
+horariosLimite = MappingProxyType({
     1: time(15, 0),  # terça
     2: time(15, 0),  # quarta
     3: time(15, 0),  # quinta
@@ -31,7 +31,7 @@ horarioLimite = MappingProxyType({
 
 
 def horarioLimite(dia: date) -> Optional[time]:
-    return horarioLimite.get(dia.weekday());
+    return horariosLimite.get(dia.weekday());
 
 
 def dentroDoPrazo(dia: date, agora: datetime) -> bool:
@@ -107,7 +107,7 @@ def validarSolicitacao (s:SolicitacaoReserva, exigeLocal: bool = True) -> dict[s
     if not _RE_Email.match(_texto(s.email)):
         erros["email"] = "Confira o e-mail — ex.: nome@email.com.";
 
-    if s.dataAniversario and not aniversarioValido(str(s.data_aniversario)):
+    if s.dataAniversario and not aniversarioValido(str(s.dataAniversario)):
         erros["dataAniversario"] = "Use o formato dd/mm com uma data que exista — ex.: 14/03.";
 
     if not _texto(s.tipoSolicitacao):
@@ -139,7 +139,7 @@ def exigirAcessoPainel(usuario: Optional[UsuarioAdmin]) -> None:
 
 def exigirGestao(usuario: Optional[UsuarioAdmin]) -> None:
     exigirAcessoPainel(usuario);
-    if usuario.perfil is not Perfil.TecnicoGerencia:
+    if usuario.perfil is not Perfil.tecnico:
         raise PermissaoNegada(
             "O perfil Administração só visualiza as reservas."
         );

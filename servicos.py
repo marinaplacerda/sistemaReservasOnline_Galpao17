@@ -34,6 +34,7 @@ class DiaCalendario:
     hojeEncerrado: bool = False;
     atracao: str = "";
     horarioLimite: str = "";
+    disposicao: str = "";  # nome da disposição ou do mapa especial da data
 
 
 @dataclass
@@ -71,7 +72,7 @@ class SistemaReservas:
                 tipo = "semProgramacao";
             elif de.tipo is TipoData.grandeEvento:
                 tipo = "grandeEvento";
-            elif self._mapaDaData(de).tipo is TipoMapa.especial:
+            elif self._mapaDaData(de) and self._mapaDaData(de).tipo is TipoMapa.especial:
                 tipo = "mapaEspecial";
             else:
                 tipo = "comum";
@@ -81,7 +82,8 @@ class SistemaReservas:
                 hoje= dia == hoje,
                 hojeEncerrado = dia == hoje and tipo in ("comum", "mapaEspecial") and not regras.dentroDoPrazo(dia, agora),
                 atracao = de.atracao if de else "",
-                horarioLimite=limite.strftime("%Hh") if limite and tipo in ("comum", "mapaEspecial") else "",
+                horarioLimite = limite.strftime("%Hh") if limite and tipo in ("comum", "mapaEspecial") else "",
+                disposicao = self._mapaDaData(de).nome if de and self._mapaDaData(de) else "",
             ));
         return dias;
 
@@ -212,6 +214,7 @@ class SistemaReservas:
         pessoas = sum(r.quantidadePessoas for r in confirmadas);
         return {
             "data": de.data, "tipo": de.tipo.value,
+            "disposicao": self._mapaDaData(de).nome if self._mapaDaData(de) else "",
             "reservasConfirmadas": len(confirmadas),
             "pessoasConfirmadas": pessoas,
             "capacidadeTotal": capacidade,
@@ -308,22 +311,25 @@ class SistemaReservas:
                     n += 1;
             return n;
 
-    # Painel datas, mapas e espaços - Perfis Técnico/Gerência
+    # Painel datas, disposições, mapas e espaços - Perfil Técnico/Gerência
     def programarData(self, usuario: UsuarioAdmin, dia: date, atracao: str = "",
                       grandeEvento: bool = False, mapaId: Optional[int] = None) -> DataEvento:
         regras.exigirGestao(usuario);
         with self._trava:
             if self.armazem.dataPorDia(dia):
                 raise ErroDeNegocio(f"Já existe programação em {dia:%d/%m/%Y}.");
+            # sem mapaId, a data usa a disposição principal
+            m = None if grandeEvento else self._obterMapa(mapaId) if mapaId else self.disposicaoPrincipal();
             de = DataEvento(id = self.armazem.proximoId("data"), data = dia, atracao = atracao);
             self.armazem.datas[de.id] = de;
             if grandeEvento:
                 self._aplicarGrandeEvento(de);
             else:
-                self._aplicarMapa(de, mapaId or self.mapaPadrao().id);
+                self._aplicarMapa(de, m.id);
             return de;
 
-    def marcarGrandeEvento(self, usuario: UsuarioAdmin, dia: date, grandeEvento: bool = True) -> DataEvento:
+    def marcarGrandeEvento(self, usuario: UsuarioAdmin, dia: date, grandeEvento: bool = True,
+                           mapaId: Optional[int] = None) -> DataEvento:
         regras.exigirGestao(usuario);
         with self._trava:
             de = self._exigirData(dia);
@@ -334,28 +340,83 @@ class SistemaReservas:
                         "Resolva-as com o atendimento antes de marcar grande evento.");
                 self._aplicarGrandeEvento(de);
             else:
+                # desmarcar volta para a disposição escolhida ou para a principal
+                m = self._obterMapa(mapaId) if mapaId else self.disposicaoPrincipal();
                 de.tipo = TipoData.comum;
-                self._aplicarMapa(de, self.mapaPadrao().id);
+                self._aplicarMapa(de, m.id);
             return de;
+
+    def criarDisposicao(self, usuario: UsuarioAdmin, nome: str, capacidades: dict[int, int], descricao: str = "",
+                        principal: bool = False) -> Mapa:
+        # área fora de capacidades (ou com 0) fica fechada nessa disposição
+        regras.exigirGestao(usuario);
+        with self._trava:
+            m = self._criarMapa(nome, TipoMapa.padrao, capacidades, descricao);
+            if principal or not any(d.principal for d in self.disposicoes()):
+                self._marcarPrincipal(m);
+            return m;
+
+    def definirDisposicaoPrincipal(self, usuario: UsuarioAdmin, mapaId: int) -> Mapa:
+        # vale para as próximas datas; as datas já programadas não mudam
+        regras.exigirGestao(usuario);
+        with self._trava:
+            m = self._obterMapa(mapaId);
+            if m.tipo is not TipoMapa.padrao:
+                raise ErroDeNegocio("Só uma disposição fixa pode ser a principal (mapa especial vale para uma data).");
+            self._marcarPrincipal(m);
+            return m;
+
+    def disposicoes(self) -> list[Mapa]:
+        return sorted((m for m in self.armazem.mapas.values() if m.tipo is TipoMapa.padrao), key = lambda m: m.id);
+
+    def disposicaoPrincipal(self) -> Mapa:
+        m = next((m for m in self.disposicoes() if m.principal), None);
+        if m is None:
+            raise ErroDeNegocio("Nenhuma disposição do salão foi cadastrada.");
+        return m;
 
     def criarMapaEspecial(self, usuario: UsuarioAdmin, nome: str, capacidades: dict[int, int], descricao: str = "") -> Mapa:
         regras.exigirGestao(usuario);
         with self._trava:
-            m = Mapa(id = self.armazem.proximoId("mapa"), nome = nome, tipo = TipoMapa.especial, descricao = descricao);
-            self.armazem.mapas[m.id] = m;
-            for e in self.armazem.espacos.values():
-                cap = capacidades.get(e.id, 0);
-                self.armazem.mapasEspacos[(m.id, e.id)] = MapaEspaco(m.id, e.id, cap, disponivel = cap > 0);
-            return m;
+            return self._criarMapa(nome, TipoMapa.especial, capacidades, descricao);
 
     def definirMapa(self, usuario: UsuarioAdmin, dia: date, mapaId: int) -> DataEvento:
+        # troca a disposição (ou o mapa especial) da data; recusa se alguma reserva confirmada não couber
         regras.exigirGestao(usuario);
         with self._trava:
             de = self._exigirData(dia);
             if de.tipo is TipoData.grandeEvento:
                 raise ErroDeNegocio("Grande evento não usa mapa. Desmarque o grande evento primeiro.");
-            self._aplicarMapa(de, mapaId);
+            m = self._obterMapa(mapaId);
+            conflitos = self._conflitosComMapa(de, m.id);
+            if conflitos:
+                raise ErroDeNegocio(f"Não dá para usar \"{m.nome}\" em {dia:%d/%m}: " + "; ".join(conflitos) +
+                                    ". Ajuste essas reservas com o atendimento antes de trocar.");
+            self._aplicarMapa(de, m.id);
             return de;
+
+    def ajustarCapacidade(self, usuario: UsuarioAdmin, mapaId: int, espacoId: int, capacidade: int) -> MapaEspaco:
+        # capacidade 0 = área fechada nesse mapa
+        regras.exigirGestao(usuario);
+        with self._trava:
+            m = self._obterMapa(mapaId);
+            e = self.armazem.obter(self.armazem.espacos, espacoId, "Espaço");
+            if capacidade < 0:
+                raise ErroDeNegocio("A capacidade não pode ser negativa.");
+            hoje = self.relogio().date();
+            for de in self.armazem.datas.values():
+                if de.mapaId == m.id and de.data >= hoje:
+                    usados = self._usados(de, e.id);
+                    if usados > capacidade:
+                        raise ErroDeNegocio(f"{e.nome} já tem {usados} pessoa(s) confirmada(s) em {de.data:%d/%m} com \"{m.nome}\". "
+                                            "Ajuste essas reservas antes de reduzir a capacidade.");
+            me = self.armazem.mapasEspacos.get((m.id, e.id));
+            if me is None:
+                me = MapaEspaco(m.id, e.id, capacidade);
+                self.armazem.mapasEspacos[(m.id, e.id)] = me;
+            me.capacidade = capacidade;
+            me.disponivel = capacidade > 0;
+            return me;
 
     def abrirReservas(self, usuario: UsuarioAdmin, dia: date) -> DataEvento:
         regras.exigirGestao(usuario);
@@ -369,6 +430,7 @@ class SistemaReservas:
             return de;
 
     def atualizarEspaco(self, usuario: UsuarioAdmin, espacoId: int, capacidade: Optional[int] = None, ativo: Optional[bool] = None) -> Espaco:
+        # muda só o cadastro da área; a capacidade em cada disposição muda em ajustarCapacidade
         regras.exigirGestao(usuario);
         with self._trava:
             e = self.armazem.obter(self.armazem.espacos, espacoId, "Espaço");
@@ -376,18 +438,9 @@ class SistemaReservas:
                 if capacidade < 1:
                     raise ErroDeNegocio("A capacidade precisa ser de pelo menos 1 pessoa.");
                 e.capacidadePadrao = capacidade;
-                me = self.armazem.mapasEspacos.get((self.mapaPadrao().id, e.id));
-                if me:
-                    me.capacidade = capacidade;
             if ativo is not None:
                 e.ativo = ativo;
             return e;
-
-    def mapaPadrao(self) -> Mapa:
-        m = next((m for m in self.armazem.mapas.values() if m.tipo is TipoMapa.padrao), None);
-        if m is None:
-            raise ErroDeNegocio("O mapa padrão não foi cadastrado.");
-        return m;
 
     # Apoio interno
     def _exigirData(self, dia: date) -> DataEvento:
@@ -399,8 +452,45 @@ class SistemaReservas:
     def _obterReserva(self, reservaId: int) -> Reserva:
         return self.armazem.obter(self.armazem.reservas, reservaId, "Reserva");
 
-    def _mapaDaData(self, de: DataEvento) -> Mapa:
-        return self.armazem.mapas[de.mapaId] if de.mapaId else self.mapaPadrao();
+    def _obterMapa(self, mapaId: int) -> Mapa:
+        return self.armazem.obter(self.armazem.mapas, mapaId, "Mapa");
+
+    def _mapaDaData(self, de: DataEvento) -> Optional[Mapa]:
+        return self.armazem.mapas.get(de.mapaId) if de.mapaId else None;
+
+    def _criarMapa(self, nome: str, tipo: TipoMapa, capacidades: dict[int, int], descricao: str) -> Mapa:
+        if not nome.strip():
+            raise ErroDeNegocio("Dê um nome ao mapa.");
+        if any(m.nome.strip().lower() == nome.strip().lower() for m in self.armazem.mapas.values()):
+            raise ErroDeNegocio(f"Já existe um mapa chamado \"{nome.strip()}\".");
+        desconhecidas = [i for i in capacidades if i not in self.armazem.espacos];
+        if desconhecidas:
+            raise ErroDeNegocio(f"Área(s) não cadastrada(s): {desconhecidas}.");
+        if any(c < 0 for c in capacidades.values()):
+            raise ErroDeNegocio("A capacidade não pode ser negativa.");
+        m = Mapa(id = self.armazem.proximoId("mapa"), nome = nome.strip(), tipo = tipo, descricao = descricao);
+        self.armazem.mapas[m.id] = m;
+        for e in self.armazem.espacos.values():
+            cap = capacidades.get(e.id, 0);
+            self.armazem.mapasEspacos[(m.id, e.id)] = MapaEspaco(m.id, e.id, cap, disponivel = cap > 0);
+        return m;
+
+    def _marcarPrincipal(self, m: Mapa) -> None:
+        for d in self.disposicoes():
+            d.principal = d.id == m.id;
+
+    def _conflitosComMapa(self, de: DataEvento, mapaId: int) -> list[str]:
+        # áreas em que as reservas confirmadas da data não cabem no novo mapa
+        conflitos = [];
+        for espacoId in sorted({r.espacoId for r in self.armazem.reservasDaData(de.id, ocupaLugar) if r.espacoId}):
+            usados = self._usados(de, espacoId);
+            me = self.armazem.mapasEspacos.get((mapaId, espacoId));
+            nome = self.armazem.espacos[espacoId].nome;
+            if me is None or not me.disponivel:
+                conflitos.append(f"{nome} fica fechada e tem {usados} pessoa(s) confirmada(s)");
+            elif usados > me.capacidade:
+                conflitos.append(f"{nome} cabe {me.capacidade} e tem {usados} pessoa(s) confirmada(s)");
+        return conflitos;
 
     def _mapaEspaco(self, de: DataEvento, espacoId: Optional[int]) -> Optional[MapaEspaco]:
         if espacoId is None or de.mapaId is None:
